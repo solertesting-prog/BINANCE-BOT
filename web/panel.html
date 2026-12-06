@@ -316,8 +316,8 @@ const ago = iso => { if(!iso) return ''; const s=(Date.now()-Date.parse(iso.repl
 
 /* ---------- API ---------- */
 async function get(path){ const r = await fetch(path,{cache:'no-store'}); if(r.status===401){ location.href='/login'; throw new Error('Inicia sesión'); }
-  const j = await r.json(); if(!r.ok) throw new Error(j.error||r.status); return j; }
-async function post(path){ const r = await fetch(path,{method:'POST',headers:{'X-Panel':'1'}}); if(r.status===401){ location.href='/login'; } const j = await r.json().catch(()=>({}));
+  const j = await r.json(); if(j.code==='need_2fa') force2fa(); if(!r.ok) throw new Error(j.error||r.status); return j; }
+async function post(path){ const r = await fetch(path,{method:'POST',headers:{'X-Panel':'1'}}); if(r.status===401){ location.href='/login'; } const j = await r.json().catch(()=>({})); if(j.code==='need_2fa') force2fa();
   if(!r.ok||j.ok===false){ const e=new Error(j.error||('Error '+r.status)); e.code=j.code; throw e; } return j; }
 function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),3500); }
 
@@ -644,10 +644,13 @@ async function licAct(what){
 const SEC = {st:null, setup:null, busy:false};
 async function openSec(){ $('secm').classList.add('show'); SEC.setup=null; $('secBody').innerHTML='<div class="empty"><span class="spin"></span>Cargando…</div>';
   try{ SEC.st = await get('/api/security'); }catch(e){ SEC.st={totp:false}; } renderSec(); }
-function closeSec(){ $('secm').classList.remove('show'); }
+function closeSec(){ if(SEC.forced) return; $('secm').classList.remove('show'); }
+/* En la plataforma, la verificación en dos pasos es obligatoria: se abre sola y no se puede cerrar. */
+function force2fa(){ if(SEC.forced) return; SEC.forced=true; openSec(); }
 function renderSec(msg, ok){
   const st=SEC.st||{}, b=SEC.busy;
-  const note = msg ? `<div class="note ${ok?'ok':'bad'}" style="margin:0 0 14px">${esc(msg)}</div>` : '';
+  const note = (msg ? `<div class="note ${ok?'ok':'bad'}" style="margin:0 0 14px">${esc(msg)}</div>` : '')
+    + (SEC.forced && !st.totp ? `<div class="note bad" style="margin:0 0 14px">Para usar la plataforma tienes que activar la verificación en dos pasos. Solo se hace una vez.</div>` : '');
   const codeIn = `<input class="inp keyinp" id="secCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="Código de 6 cifras" style="max-width:220px">`;
   if(st.totp){
     $('secBody').innerHTML = note+`<p style="margin:0 0 12px;color:var(--text2)">✓ <b>Activada.</b> Al entrar se pide la contraseña y el código de tu app.</p>
@@ -676,7 +679,8 @@ async function secAct(what){
   try{ const r = await postJSON('/api/security/totp/'+what, {code}); SEC.busy=false;
     if(what==='begin'){ SEC.setup=r; renderSec(); return; }
     SEC.st.totp = r.totp; SEC.setup=null;
-    renderSec(r.totp?'✓ Activada. La próxima vez que entres te pedirá el código.':'Verificación en dos pasos desactivada.', true); }
+    renderSec(r.totp?'✓ Activada. La próxima vez que entres te pedirá el código.':'Verificación en dos pasos desactivada.', true);
+    if(SEC.forced && r.totp) setTimeout(()=>location.reload(), 1500); }
   catch(e){ SEC.busy=false; renderSec(e.message, false); }
 }
 
@@ -781,7 +785,7 @@ const hue = id => HUES[[...id].reduce((a,c)=>a+c.charCodeAt(0),0)%HUES.length];
 const mono = name => name.replace(/[^A-Za-z0-9]/g,'').slice(0,2).toUpperCase();
 async function postJSON(path, body){ const r = await fetch(path,{method:'POST',headers:{'X-Panel':'1','Content-Type':'application/json'},body:JSON.stringify(body)});
   if(r.status===401){ location.href='/login'; }
-  const j = await r.json().catch(()=>({})); if(!r.ok||j.ok===false&&j.error&&!path.endsWith('/test')) throw new Error(j.error||('Error '+r.status)); return j; }
+  const j = await r.json().catch(()=>({})); if(j.code==='need_2fa') force2fa(); if(!r.ok||j.ok===false&&j.error&&!path.endsWith('/test')) throw new Error(j.error||('Error '+r.status)); return j; }
 
 async function openWiz(first){
   $('wiz').classList.add('show'); $('wBody').innerHTML='<div class="empty"><span class="spin"></span>Cargando…</div>';

@@ -120,6 +120,11 @@ def watcher(app, stop_event):
             backup()
         except Exception as e:
             log.warning(f"No se pudo hacer la copia de seguridad: {e}")
+        try:
+            import resumen                  # resumen semanal por Telegram (lunes, 9:00 Madrid)
+            resumen.maybe_send(app)
+        except Exception as e:
+            log.warning(f"No se pudo preparar el resumen semanal: {e}")
         url = healthcheck_url()
         if url:
             ok, why = engine_healthy(app.engine)

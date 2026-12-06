@@ -16,12 +16,12 @@ import bot                                                     # noqa: E402
 import exchange                                                # noqa: E402
 from backtest import run_backtest                              # noqa: E402
 from config import CONFIG                                      # noqa: E402
-from strategy import add_signals, exit_levels, position_spend  # noqa: E402
+from strategy import add_signals, cap_by_portfolio_risk, exit_levels, open_risk, position_spend  # noqa: E402
 
 BASE = replace(CONFIG, symbols=("BTC/USDT",), fast=3, slow=6, ma_type="sma", trend_filter=0, adx_min=0,
                stop_mode="pct", stop_loss=0, trailing_stop=0, take_profit=0, fee=0, risk_per_trade=0,
                atr_period=3, max_open_positions=3, mode="paper", paper_balance=1000, max_drawdown=0.5,
-               telegram_token="", exchange_stops=True, market_filter="")
+               telegram_token="", exchange_stops=True, market_filter="", slippage=0, max_portfolio_risk=0)
 
 
 def candles(closes, start=1_700_000_000_000):
@@ -1238,3 +1238,59 @@ def test_pagina_publica_solo_con_enlace_y_sin_importes(isolated, monkeypatch):
         assert _req(base, path)[0] == 404 and _req(base, path + "/data")[0] == 404
     finally:
         srv.shutdown()
+
+
+# ---------- riesgo de cartera, deslizamiento y resumen semanal ----------
+def test_riesgo_abierto_suma_lo_que_se_perderia_con_todos_los_stops():
+    cfg = replace(BASE, stop_loss=0.05)
+    pos = {"BTC/USDT": {"qty": 2, "entry": 100, "peak": 100, "atr": None},
+           "ETH/USDT": {"qty": 10, "entry": 10, "peak": 10, "atr": None}}
+    # BTC: 2 × (100 - 95) = 10 ; ETH: 10 × (10 - 9,5) = 5
+    assert open_risk(pos, {"BTC/USDT": 100, "ETH/USDT": 10}, cfg) == pytest.approx(15)
+    # si el precio ya está por debajo del stop no suma riesgo nuevo
+    assert open_risk(pos, {"BTC/USDT": 90, "ETH/USDT": 10}, cfg) == pytest.approx(5)
+
+
+def test_limite_de_riesgo_de_cartera_reduce_o_bloquea_la_compra():
+    cfg = replace(BASE, max_portfolio_risk=0.04)
+    # capital 1000 -> máximo 40 de riesgo total; ya hay 30 abiertos -> quedan 10.
+    # stop a 5 de distancia en un precio de 100 -> como mucho 2 unidades = 200
+    assert cap_by_portfolio_risk(500, 100, 95, 1000, 30, cfg) == pytest.approx(200)
+    assert cap_by_portfolio_risk(100, 100, 95, 1000, 30, cfg) == pytest.approx(100)   # no hace falta recortar
+    assert cap_by_portfolio_risk(500, 100, 95, 1000, 40, cfg) == 0                     # ya está en el máximo
+    assert cap_by_portfolio_risk(500, 100, 95, 1000, 40, replace(cfg, max_portfolio_risk=0)) == 500  # sin límite
+
+
+def test_deslizamiento_empeora_compra_y_venta_en_simulado():
+    cfg = replace(BASE, slippage=0.001, fee=0)
+    st = {"paper_usdt": 1000.0, "positions": {}}
+    b = bot.PaperBroker(None, st, cfg)
+    qty, fill = b.buy("BTC/USDT", 100, 100)
+    assert fill == pytest.approx(100.1) and qty == pytest.approx(100 / 100.1)
+    out = b.sell("BTC/USDT", {"qty": qty}, 100)
+    assert out == pytest.approx(99.9)
+    assert st["paper_usdt"] < 1000                      # ida y vuelta al mismo precio: se pierde el deslizamiento
+
+
+def test_backtest_con_deslizamiento_rinde_algo_menos():
+    sin = run_backtest(candles(UP_DOWN), BASE)
+    con = run_backtest(candles(UP_DOWN), replace(BASE, slippage=0.001))
+    assert con["capital_final"] < sin["capital_final"]
+
+
+def test_resumen_semanal_texto(tmp_path, monkeypatch):
+    import resumen
+    trades = tmp_path / "t.csv"
+    trades.write_text("entrada,salida,par,precio_entrada,precio_salida,cantidad,motivo,pnl_pct,pnl_usdt,modo\n"
+                      "2026-12-01 10:00:00,2026-12-03 10:00:00,BTC/USDT,100,110,1,cruce,0.1,10,paper\n"
+                      "2026-11-01 10:00:00,2026-11-02 10:00:00,ETH/USDT,10,9,1,stop,-0.1,-1,paper\n", encoding="utf-8")
+    ahora = 1_796_515_200  # 2026-12-07
+    eng = types.SimpleNamespace(
+        state={"equity_history": [[ahora - 10 * 86400, 1000.0], [ahora - 3 * 86400, 1050.0]]},
+        files=types.SimpleNamespace(trades=trades),
+        snapshot=lambda: {"equity": 1100.0, "quote": "USDT", "mode": "paper", "testnet": False,
+                          "pnl_total_pct": 0.10, "positions": [], "max_positions": 3, "running": True, "halted": False})
+    txt = resumen.texto(eng, None, now=ahora)
+    assert "Capital: 1.100,00 USDT" in txt
+    assert "Esta semana: +10,00 %" in txt                 # 1000 hace 7 días -> 1100
+    assert "Operaciones cerradas: 1 (1 con beneficio)" in txt

@@ -3,6 +3,7 @@
     /estado      capital, resultado, posiciones y si está en marcha
     /posiciones  detalle de las posiciones abiertas
     /porque      qué piensa el bot de cada moneda y por qué no compra
+    /resumen     resumen de los últimos 7 días y comparación con BTC (llega solo cada lunes)
     /parar       detiene el bot (las posiciones abiertas mantienen su stop en el exchange)
     /arrancar    vuelve a ponerlo en marcha
     /ayuda       esta lista
@@ -20,7 +21,7 @@ import telegram_setup
 log = logging.getLogger("bot")
 API = "https://api.telegram.org/bot{token}/{method}"
 COMMANDS = [("estado", "Capital, resultado y posiciones"), ("posiciones", "Detalle de las posiciones"),
-            ("porque", "Qué piensa el bot de cada moneda"),
+            ("porque", "Qué piensa el bot de cada moneda"), ("resumen", "Resumen de los últimos 7 días"),
             ("parar", "Detener el bot"), ("arrancar", "Poner el bot en marcha"), ("ayuda", "Lista de comandos")]
 
 
@@ -61,6 +62,9 @@ def handle(app, text: str) -> str:
             f"Resultado {_pct(p['pnl_pct'])} ({_n(p['pnl_usdt'])})\n"
             f"{p['stop_kind'].capitalize()} {_n(p['stop'], 4 if p['price'] < 10 else 2)}"
             f"{' · puesto en el exchange' if p['exchange_stop'] else ''}" for p in pos)
+    if cmd == "/resumen":
+        import resumen
+        return resumen.texto(e, getattr(app, "data_ex", None))
     if cmd in ("/porque", "/porqué"):
         s = e.snapshot()
         icons = {"alcista": "📈", "lateral": "↔️", "bajista": "📉"}

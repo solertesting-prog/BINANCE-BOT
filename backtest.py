@@ -76,6 +76,7 @@ def run_backtest(df: pd.DataFrame, cfg: Config, initial: float = 1000.0,
                 exit_price, reason = row.close, should_exit(pos_kind, row)
 
             if exit_price:
+                exit_price *= 1 - getattr(cfg, "slippage", 0)      # se vende algo más barato
                 cash += qty * exit_price * (1 - cfg.fee)
                 trades.append({
                     "entrada": entry_time, "salida": t,
@@ -92,10 +93,11 @@ def run_backtest(df: pd.DataFrame, cfg: Config, initial: float = 1000.0,
             entry_atr = row.atr
             spend = position_spend(cash, cash, row.close, initial_stop(row.close, entry_atr, cfg), cfg)
             if spend > 0:
-                qty = spend * (1 - cfg.fee) / row.close
+                fill = row.close * (1 + getattr(cfg, "slippage", 0))   # se compra algo más caro
+                qty = spend * (1 - cfg.fee) / fill
                 cash -= spend
                 spent = spend
-                entry = peak = row.close
+                entry = peak = fill
                 entry_time = t
         equity.append(cash + qty * row.close)
 
