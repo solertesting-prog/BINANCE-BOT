@@ -1003,6 +1003,7 @@ def _plat(tmp_path, monkeypatch):
     import plataforma as pf
     import plataforma_db as pdb
     monkeypatch.setattr(pf, "DATA", tmp_path / "datos")
+    monkeypatch.setenv("PLATFORM_REQUIRE_2FA", "false")  # los tests de flujo no pasan por el 2FA; hay uno propio
     fake = FakeExchange({"BTC/USDT": rows_of(UP_DOWN), "ETH/USDT": rows_of([x / 10 for x in UP_DOWN])})
     fake.i = 20
     shared = pf.SharedMarket(fake)
@@ -1018,6 +1019,21 @@ def _plat(tmp_path, monkeypatch):
 def _cookie(headers, name="vp_session"):
     c = headers.get("Set-Cookie") or ""
     return c.split(";")[0] if c.startswith(name + "=") else ""
+
+
+def test_plataforma_2fa_obligatorio(tmp_path, monkeypatch):
+    srv, db, base = _plat(tmp_path, monkeypatch)
+    monkeypatch.setenv("PLATFORM_REQUIRE_2FA", "true")
+    try:
+        inv = db.create_invite("user")
+        code, h, _ = _req(base, "/api/register", "POST", {"invite": inv, "email": "b@ej.com", "password": "clave-segura-9"})
+        u = {"Cookie": _cookie(h)}
+        code, _, b = _req(base, "/api/status", headers=u)
+        assert code == 403 and json.loads(b)["code"] == "need_2fa"
+        assert _req(base, "/api/start", "POST", {}, u)[0] == 403
+        assert _req(base, "/api/security", headers=u)[0] == 200
+    finally:
+        srv.shutdown()
 
 
 def test_plataforma_registro_aislamiento_y_admin(tmp_path, monkeypatch):
