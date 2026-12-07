@@ -258,6 +258,30 @@ def position_spend(equity: float, cash: float, price: float, stop, cfg) -> float
     return max(0.0, cap)
 
 
+def open_risk(positions: dict, prices: dict, cfg) -> float:
+    """Lo que se perdería (en la moneda de cotización) si saltaran ahora todos los stops.
+    Una posición cuyo stop ya está por encima de la entrada solo arriesga beneficio, no capital,
+    pero se cuenta igual: lo que importa es cuánto puede bajar el capital de golpe."""
+    total = 0.0
+    for sym, p in positions.items():
+        stop, _, _ = exit_levels(p["entry"], p.get("peak", p["entry"]), p.get("atr"), cfg)
+        price = prices.get(sym, p["entry"])
+        if stop and price > stop:
+            total += p["qty"] * (price - stop)
+    return total
+
+
+def cap_by_portfolio_risk(spend: float, price: float, stop, equity: float, risk_open: float, cfg) -> float:
+    """Reduce la compra para que el riesgo total abierto no pase de `max_portfolio_risk`."""
+    limit = getattr(cfg, "max_portfolio_risk", 0) or 0
+    if not limit or not stop or not (0 < stop < price):
+        return spend
+    room = equity * limit - risk_open
+    if room <= 0:
+        return 0.0
+    return max(0.0, min(spend, room / (price - stop) * price))
+
+
 def describe(cfg) -> str:
     parts = [f"{cfg.ma_type.upper()} {cfg.fast}/{cfg.slow}"]
     if cfg.strategy_mode == "adaptive":
@@ -279,4 +303,6 @@ def describe(cfg) -> str:
     parts.append(f"TP {cfg.take_profit:.1%}" if cfg.take_profit else "sin TP")
     if cfg.risk_per_trade:
         parts.append(f"riesgo {cfg.risk_per_trade:.1%}")
+    if getattr(cfg, "max_portfolio_risk", 0):
+        parts.append(f"riesgo cartera ≤{cfg.max_portfolio_risk:.0%}")
     return " | ".join(parts)

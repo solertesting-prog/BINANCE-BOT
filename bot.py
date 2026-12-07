@@ -37,7 +37,7 @@ import exchange as xch
 import licensing
 from config import CONFIG
 from strategy import (add_signals, describe, entry_kind, exit_levels, explain, initial_stop, market_ok,
-                      market_reference, position_spend, should_exit, warmup_candles)
+                      market_reference, position_spend, should_exit, warmup_candles, open_risk, cap_by_portfolio_risk)
 
 STATE_FILE = Path("state.json")
 TRADES_FILE = Path("trades_log.csv")
@@ -201,12 +201,15 @@ class PaperBroker:
                                           for sym, p in self.s["positions"].items())
 
     def buy(self, sym, spend, price):
+        # Deslizamiento: en real se compra algo más caro que el último precio.
+        fill = price * (1 + getattr(self.cfg, "slippage", 0))
         self.s["paper_usdt"] -= spend
-        return spend * (1 - self.cfg.fee) / price, price
+        return spend * (1 - self.cfg.fee) / fill, fill
 
     def sell(self, sym, pos, price):
-        self.s["paper_usdt"] += pos["qty"] * price * (1 - self.cfg.fee)
-        return price
+        fill = price * (1 - getattr(self.cfg, "slippage", 0))
+        self.s["paper_usdt"] += pos["qty"] * fill * (1 - self.cfg.fee)
+        return fill
 
     def place_stop(self, sym, qty, stop):
         return None
@@ -432,7 +435,19 @@ class Engine:
             self.log.info(f"Señal de compra en {sym} ignorada: ya hay {len(s['positions'])} posiciones abiertas")
             return
         stop0 = initial_stop(price, atr_value, cfg)
-        spend = position_spend(b.equity(self.prices), b.cash(), price, stop0, cfg)
+        equity = b.equity(self.prices)
+        spend = position_spend(equity, b.cash(), price, stop0, cfg)
+        # Riesgo de cartera: las monedas suelen caer a la vez, así que se limita el total abierto.
+        risk_now = open_risk(s["positions"], self.prices, cfg)
+        capped = cap_by_portfolio_risk(spend, price, stop0, equity, risk_now, cfg)
+        if capped < spend:
+            if capped <= 0 or capped < self.min_cost(sym):
+                self.log.info(f"Señal de compra en {sym} ignorada: el riesgo abierto ({risk_now:.2f} {cfg.quote}) "
+                              f"ya llega al máximo de la cartera ({cfg.max_portfolio_risk:.0%} del capital)")
+                return
+            self.log.info(f"Compra de {sym} reducida de {spend:.2f} a {capped:.2f} {cfg.quote} por el límite "
+                          f"de riesgo de la cartera ({cfg.max_portfolio_risk:.0%})")
+            spend = capped
         if spend < self.min_cost(sym):
             self.notify(f"Saldo insuficiente para comprar {sym} ({spend:.2f} < mínimo {self.min_cost(sym):g})", cfg)
             return

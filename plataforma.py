@@ -233,6 +233,14 @@ class Handler(panel.Handler):
     def db(self) -> pdb.DB:
         return self.server.db
 
+    def _falta_2fa(self, user) -> bool:
+        """La verificación en dos pasos es obligatoria en la plataforma (PLATFORM_REQUIRE_2FA=false la desactiva)."""
+        return os.getenv("PLATFORM_REQUIRE_2FA", "true").strip().lower() != "false" and not user["totp_secret"]
+
+    def _pedir_2fa(self):
+        return self._json({"ok": False, "code": "need_2fa",
+                           "error": "Para usar la plataforma tienes que activar la verificación en dos pasos."}, 403)
+
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
         allowed = {h.strip().lower() for h in auth._setting("PLATFORM_HOSTS").split(",") if h.strip()}
@@ -279,6 +287,8 @@ class Handler(panel.Handler):
             if u.path.startswith("/api/"):
                 return self._json({"ok": False, "error": "Inicia sesión", "code": "auth"}, 401)
             return self._redirect("/login")
+        if self._falta_2fa(user) and u.path.startswith("/api/") and u.path != "/api/security":
+            return self._pedir_2fa()
         try:
             if u.path in ("/", "/index.html"):
                 return self._page("panel.html")
@@ -391,6 +401,8 @@ class Handler(panel.Handler):
             return self._admin_post(user, u.path, body)
         if u.path.startswith("/api/security/totp/"):
             return self._totp(user, u.path.rsplit("/", 1)[1], body)
+        if self._falta_2fa(user):
+            return self._pedir_2fa()
         if u.path.startswith("/api/telegram/"):
             return self._telegram(user, u.path.rsplit("/", 1)[1], body)
         if u.path == "/api/setup/save":
@@ -462,6 +474,8 @@ class Handler(panel.Handler):
             self.server.pending_totp.pop(user["id"], None)
             return self._json({"ok": True, "totp": True})
         if what == "disable":
+            if os.getenv("PLATFORM_REQUIRE_2FA", "true").strip().lower() != "false":
+                raise ValueError("En la plataforma la verificación en dos pasos es obligatoria: no se puede desactivar.")
             if user["totp_secret"] and not auth.totp_verify(user["totp_secret"], body.get("code", "")):
                 raise ValueError("El código no es correcto.")
             db.update(user["id"], totp_secret="")

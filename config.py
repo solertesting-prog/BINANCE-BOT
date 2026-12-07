@@ -21,7 +21,7 @@ ENV_FILE = ROOT / ".env"
 SETTINGS_FILE = ROOT / "settings.json"
 
 # Campos que el asistente del panel puede guardar en settings.json
-SETUP_FIELDS = ("exchange", "symbols", "timeframe", "risk_per_trade", "max_open_positions",
+SETUP_FIELDS = ("exchange", "symbols", "timeframe", "risk_per_trade", "max_open_positions", "max_portfolio_risk",
                 "position_pct", "fee", "paper_balance", "market_filter",
                 "strategy_mode", "fast", "slow", "adx_min")
 # Credenciales: nombre en ccxt -> campo de Config
@@ -66,6 +66,8 @@ class Config:
     risk_per_trade: float = 0.01     # arriesga como máximo un 1 % del capital por operación
     position_pct: float = 0.95       # tope: % del capital en una sola operación
     max_open_positions: int = 3      # máximo de monedas con compra abierta a la vez
+    max_portfolio_risk: float = 0.04 # riesgo TOTAL abierto: lo que se perdería si saltaran a la vez todos
+                                     # los stops (las monedas suelen caer juntas). 0 = sin límite
 
     # --- Seguridad ---
     max_drawdown: float = 0.20       # si el capital cae un 20 % desde el inicio: vende todo y se detiene
@@ -74,6 +76,8 @@ class Config:
 
     # --- Costes ---
     fee: float = 0.001               # comisión por operación (el asistente pone la del exchange)
+    slippage: float = 0.0005         # deslizamiento estimado por orden (0,05 %): el precio real de compra
+                                     # sale algo peor que el último. Se aplica en backtest y en simulado
 
     # --- Ejecución (se rellenan desde .env) ---
     mode: str = "paper"              # "paper" (simulado) o "live" (real)
