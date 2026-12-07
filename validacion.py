@@ -22,6 +22,7 @@ Uso:
     python validacion.py                    # cartera configurada, 3 años, 3 tramos
     python validacion.py --days 730 --folds 4
     python validacion.py --telegram         # además manda el resumen por Telegram
+    python validacion.py --experimento rango   # compara versiones de la estrategia de rebotes
 El resultado queda en data/validacion.json (lo lee el comando /validacion de Telegram).
 """
 import argparse
@@ -54,6 +55,23 @@ def candidates(cfg) -> list:
     return out + [("reoptimizada", "Reoptimizada en cada tramo", None)]
 
 
+def candidates_rango(cfg) -> list:
+    """Experimento: versiones de la estrategia de rebotes en mercado lateral (modo adaptativo)."""
+    a = {"strategy_mode": "adaptive"}
+    full = {**a, "range_confirm": True, "range_stop_mult": 1.5, "range_max_bars": 12}
+    return [
+        ("actual", "Tu estrategia actual", {}),
+        ("adapt", "Adaptativa tal cual", a),
+        ("adapt_conf", "+ confirmación de giro", {**a, "range_confirm": True}),
+        ("adapt_stop", "+ stop propio 1,5×ATR", {**a, "range_stop_mult": 1.5}),
+        ("adapt_tiempo", "+ máximo 12 velas", {**a, "range_max_bars": 12}),
+        ("adapt_todo", "Confirmación + stop + tiempo", full),
+        ("adapt_todo_rsi30", "Todo, con RSI < 30", {**full, "rsi_buy": 30}),
+        ("adapt_todo_btc", "Todo, con filtro de BTC", {**full, "market_filter": "BTC"}),
+        ("adapt_todo_stop1", "Todo, con stop 1×ATR", {**full, "range_stop_mult": 1.0}),
+    ]
+
+
 # ---------- trabajo en paralelo ----------
 _D = {}
 
@@ -83,7 +101,8 @@ def folds_of(index, n: int) -> list:
     return [(index[b[f] - 1], index[b[f]], index[b[f + 1] - 1]) for f in range(n) if b[f + 1] - b[f] >= 2]
 
 
-def run(cfg=None, days: int = 1095, folds: int = 3, symbols=None, data=None, procs: int = None) -> dict:
+def run(cfg=None, days: int = 1095, folds: int = 3, symbols=None, data=None, procs: int = None,
+        cands: list = None, reoptimize: bool = True) -> dict:
     """Ejecuta la validación. `data` = {símbolo: (df, df_btc)} para no descargar (tests)."""
     cfg = cfg or load_config()
     symbols = list(symbols or cfg.symbols)
@@ -98,8 +117,10 @@ def run(cfg=None, days: int = 1095, folds: int = 3, symbols=None, data=None, pro
                 ref_cache[ref] = load_data(ref, cfg.timeframe, days)
             data[sym] = (df, ref_cache.get(ref) if ref else None)
     shared = {s: (df, mdf, cfg) for s, (df, mdf) in data.items()}
-    cands = candidates(cfg)
-    grid = list(combos(QUICK_GRID))
+    cands = cands or candidates(cfg)
+    if not reoptimize:
+        cands = [c for c in cands if c[2] is not None]
+    grid = list(combos(QUICK_GRID)) if reoptimize else []
 
     # resultados[id][símbolo] = lista de métricas por tramo
     res = {c[0]: {s: [] for s in data} for c in cands}
@@ -112,6 +133,8 @@ def run(cfg=None, days: int = 1095, folds: int = 3, symbols=None, data=None, pro
                 outs = pool.map(_bt, [(sym, c[2], test_start, test_end) for c in fixed])
                 for c, m in zip(fixed, outs):
                     res[c[0]][sym].append(m)
+                if not reoptimize:
+                    continue
                 train = pool.map(_bt, [(sym, p, None, train_end) for p in grid], chunksize=4)
                 best = max(zip(grid, train), key=lambda x: score(x[1]))
                 if score(best[1]) == -math.inf:          # ninguna con operaciones suficientes
@@ -238,9 +261,16 @@ def main():
     p.add_argument("--days", type=int, default=1095)
     p.add_argument("--folds", type=int, default=3)
     p.add_argument("--telegram", action="store_true", help="manda el resumen por Telegram")
+    p.add_argument("--experimento", choices=["rango"], help="compara versiones de la estrategia de rebotes "
+                   "(no sustituye a la validación mensual guardada)")
     a = p.parse_args()
-    r = run(days=a.days, folds=a.folds)
-    save(r)
+    if a.experimento:
+        cfg = load_config()
+        r = run(cfg, days=a.days, folds=a.folds, cands=candidates_rango(cfg), reoptimize=False)
+        save(r, OUT.with_name("experimento_rango.json"))
+    else:
+        r = run(days=a.days, folds=a.folds)
+        save(r)
     msg = texto(r)
     print(msg)
     print(f"\n(Detalle en {OUT}; {r['segundos']} s)")

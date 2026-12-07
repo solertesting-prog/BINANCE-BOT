@@ -45,6 +45,11 @@ class Config:
     rsi_buy: float = 35              # [adaptive] en mercado lateral compra si RSI < este valor y el
     bb_period: int = 20              #   precio cae bajo la banda inferior de Bollinger (20 velas, 2σ);
     bb_std: float = 2.0              #   vende al volver a la media de la banda
+    range_confirm: bool = False      # [adaptive] espera a que el precio se dé la vuelta (una vela
+                                     #   que cierra más alta) en vez de comprar en plena caída
+    range_stop_mult: float = 0.0     # [adaptive] stop propio de los rebotes: entrada - N × ATR y sin
+                                     #   trailing (0 = el mismo stop que las compras de tendencia)
+    range_max_bars: int = 0          # [adaptive] vende el rebote si en N velas no ha vuelto a la media (0 = no)
 
     # --- Filtros de entrada ---
     trend_filter: int = 200          # solo compra si el precio está sobre esta media larga

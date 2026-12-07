@@ -139,7 +139,12 @@ def add_signals(df: pd.DataFrame, cfg, market: pd.Series = None) -> pd.DataFrame
         mid = df["close"].rolling(cfg.bb_period).mean()
         low = mid - cfg.bb_std * df["close"].rolling(cfg.bb_period).std(ddof=0)
         df["rsi"], df["bb_mid"], df["bb_low"] = rsi(df["close"]), mid, low
-        dip = (df["regime"] == "lateral") & (df["close"] < low) & (df["rsi"] < cfg.rsi_buy) & df["atr"].notna()
+        lateral = (df["regime"] == "lateral") & df["atr"].notna()
+        dip = lateral & (df["close"] < low) & (df["rsi"] < cfg.rsi_buy)
+        if getattr(cfg, "range_confirm", False):
+            # confirmación: la vela anterior fue la caída exagerada y esta ya cierra más alta
+            dip = (lateral & dip.shift(1, fill_value=False) & (df["close"] > df["close"].shift(1))
+                   & (df["close"] < mid))
         if market is not None:
             dip &= df["market_ok"]
         df.loc[dip & (df["signal"] == 0), "signal"] = 2
@@ -219,21 +224,26 @@ def explain(df: pd.DataFrame, cfg, position: dict = None, stop: float = None) ->
 
 
 # ---------- stops y tamaño ----------
-def initial_stop(entry: float, atr_value: float, cfg):
+def initial_stop(entry: float, atr_value: float, cfg, kind: str = "trend"):
     """Stop inicial fijado en el momento de la compra (o None si no hay)."""
+    if kind == "range" and getattr(cfg, "range_stop_mult", 0) and atr_value:
+        return entry - cfg.range_stop_mult * atr_value
     if cfg.stop_mode == "atr" and atr_value:
         return entry - cfg.atr_stop_mult * atr_value if cfg.atr_stop_mult else None
     # modo "pct", o ATR desconocido (p. ej. posición heredada): stop en porcentaje
     return entry * (1 - cfg.stop_loss) if cfg.stop_loss else None
 
 
-def exit_levels(entry: float, peak: float, atr_value: float, cfg) -> tuple:
+def exit_levels(entry: float, peak: float, atr_value: float, cfg, kind: str = "trend") -> tuple:
     """Devuelve (stop, take_profit, tipo_de_stop).
 
     El stop es el MÁS ALTO entre el inicial y el dinámico (trailing), así solo puede subir.
     `peak` es el precio máximo alcanzado desde la entrada; `atr_value` el ATR al comprar.
     """
-    first = initial_stop(entry, atr_value, cfg)
+    first = initial_stop(entry, atr_value, cfg, kind)
+    if kind == "range" and getattr(cfg, "range_stop_mult", 0) and atr_value:
+        # rebote: sale en la media (señal) o en su stop; sin trailing ni take profit
+        return first, None, "stop loss"
     trails = []
     if cfg.stop_mode == "atr" and cfg.atr_trail_mult and atr_value:
         trails.append(peak - cfg.atr_trail_mult * atr_value)
@@ -264,7 +274,7 @@ def open_risk(positions: dict, prices: dict, cfg) -> float:
     pero se cuenta igual: lo que importa es cuánto puede bajar el capital de golpe."""
     total = 0.0
     for sym, p in positions.items():
-        stop, _, _ = exit_levels(p["entry"], p.get("peak", p["entry"]), p.get("atr"), cfg)
+        stop, _, _ = exit_levels(p["entry"], p.get("peak", p["entry"]), p.get("atr"), cfg, p.get("kind", "trend"))
         price = prices.get(sym, p["entry"])
         if stop and price > stop:
             total += p["qty"] * (price - stop)
@@ -285,7 +295,10 @@ def cap_by_portfolio_risk(spend: float, price: float, stop, equity: float, risk_
 def describe(cfg) -> str:
     parts = [f"{cfg.ma_type.upper()} {cfg.fast}/{cfg.slow}"]
     if cfg.strategy_mode == "adaptive":
-        parts.append("adaptativa")
+        extra = [x for x, on in (("confirmada", getattr(cfg, "range_confirm", False)),
+                                 (f"stop rango {getattr(cfg, 'range_stop_mult', 0):g}×ATR", getattr(cfg, "range_stop_mult", 0)),
+                                 (f"máx {getattr(cfg, 'range_max_bars', 0)} velas", getattr(cfg, "range_max_bars", 0))) if on]
+        parts.append("adaptativa" + (f" ({', '.join(extra)})" if extra else ""))
     if cfg.trend_filter:
         parts.append(f"tendencia>{cfg.trend_filter}")
     if cfg.adx_min:

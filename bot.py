@@ -434,7 +434,7 @@ class Engine:
         if len(s["positions"]) >= cfg.max_open_positions:
             self.log.info(f"Señal de compra en {sym} ignorada: ya hay {len(s['positions'])} posiciones abiertas")
             return
-        stop0 = initial_stop(price, atr_value, cfg)
+        stop0 = initial_stop(price, atr_value, cfg, kind)
         equity = b.equity(self.prices)
         spend = position_spend(equity, b.cash(), price, stop0, cfg)
         # Riesgo de cartera: las monedas suelen caer a la vez, así que se limita el total abierto.
@@ -455,7 +455,7 @@ class Engine:
         pos = {"qty": qty, "entry": fill, "peak": fill, "atr": atr_value, "entry_time": now_iso(),
                "spent": spend, "stop_order": None, "kind": kind}
         s["positions"][sym] = pos
-        stop, _, _ = exit_levels(fill, fill, atr_value, cfg)
+        stop, _, _ = exit_levels(fill, fill, atr_value, cfg, kind)
         pos["stop_order"] = b.place_stop(sym, qty, stop)
         why = "rebote en mercado lateral" if kind == "range" else "cruce alcista"
         self.notify(f"🟢 COMPRA {sym} {qty:.6f} a {fill:.2f} ({spend:.2f} {cfg.quote}) | {why} | stop {stop:.2f} "
@@ -472,7 +472,7 @@ class Engine:
                 self._close(sym, fill, "stop loss (exchange)", already_sold=True)
                 pos, exited = None, True
             else:
-                stop, tp, kind = exit_levels(pos["entry"], pos["peak"], pos["atr"], cfg)
+                stop, tp, kind = exit_levels(pos["entry"], pos["peak"], pos["atr"], cfg, pos.get("kind", "trend"))
                 if stop and price <= stop:
                     self._close(sym, price, kind)
                     pos, exited = None, True
@@ -481,7 +481,7 @@ class Engine:
                     pos, exited = None, True
                 else:
                     pos["peak"] = max(pos["peak"], price)
-                    new_stop, _, _ = exit_levels(pos["entry"], pos["peak"], pos["atr"], cfg)
+                    new_stop, _, _ = exit_levels(pos["entry"], pos["peak"], pos["atr"], cfg, pos.get("kind", "trend"))
                     if b.live and cfg.exchange_stops and new_stop:
                         pos["stop_order"] = (b.update_stop(sym, pos, new_stop) if pos.get("stop_order")
                                              else b.place_stop(sym, pos["qty"], new_stop))
@@ -506,6 +506,10 @@ class Engine:
             self._open(sym, price, float(atr_v) if atr_v == atr_v else 0.0, kind)
         elif pos:
             reason = should_exit(pos.get("kind", "trend"), sig_df.iloc[-1])
+            if not reason and pos.get("kind") == "range" and cfg.range_max_bars:
+                pos["bars"] = pos.get("bars", 0) + 1          # velas cerradas desde la compra
+                if pos["bars"] >= cfg.range_max_bars:
+                    reason = "tiempo máximo"
             if reason:
                 self._close(sym, price, reason)
         self._explain(sym, sig_df)
@@ -514,7 +518,7 @@ class Engine:
         """Guarda, para el panel y Telegram, el tipo de mercado y qué piensa el bot de la moneda."""
         try:
             pos = self.state["positions"].get(sym)
-            stop = exit_levels(pos["entry"], pos["peak"], pos["atr"], self.cfg)[0] if pos else None
+            stop = exit_levels(pos["entry"], pos["peak"], pos["atr"], self.cfg, pos.get("kind", "trend"))[0] if pos else None
             self.regimes[sym] = str(sig_df["regime"].iloc[-1])
             self.explain[sym] = explain(sig_df, self.cfg, pos, stop)
         except Exception as e:                 # una explicación nunca debe parar el bot
@@ -596,7 +600,7 @@ class Engine:
                 self.notify(f"⚠️ La posición de {sym} ya no está en la cuenta (¿vendida a mano?). "
                        f"Se da por cerrada.", self.cfg)
             elif self.cfg.exchange_stops and not pos.get("stop_order"):
-                stop, _, _ = exit_levels(pos["entry"], pos["peak"], pos["atr"], self.cfg)
+                stop, _, _ = exit_levels(pos["entry"], pos["peak"], pos["atr"], self.cfg, pos.get("kind", "trend"))
                 pos["stop_order"] = b.place_stop(sym, pos["qty"], stop)
 
     # --- control (panel / consola) ---
@@ -676,7 +680,7 @@ class Engine:
         positions = []
         for sym, p in s["positions"].items():
             price = self.prices.get(sym, p["entry"])
-            stop, tp, kind = exit_levels(p["entry"], max(p["peak"], price), p["atr"], cfg)
+            stop, tp, kind = exit_levels(p["entry"], max(p["peak"], price), p["atr"], cfg, p.get("kind", "trend"))
             value = p["qty"] * price * (1 - cfg.fee)
             positions.append({"symbol": sym, "qty": p["qty"], "entry": p["entry"], "price": price,
                               "pnl_pct": price / p["entry"] - 1, "pnl_usdt": value - p.get("spent", p["qty"] * p["entry"]),
@@ -721,7 +725,7 @@ def show_status(cfg=CONFIG):
     if not s["positions"]:
         print("Sin posiciones abiertas")
     for sym, p in s["positions"].items():
-        stop, tp, kind = exit_levels(p["entry"], p["peak"], p["atr"], cfg)
+        stop, tp, kind = exit_levels(p["entry"], p["peak"], p["atr"], cfg, p.get("kind", "trend"))
         print(f"Posición {sym}: {p['qty']:.6f} desde {p['entry']:.2f} (máx. {p['peak']:.2f}) "
               f"abierta {p.get('entry_time')} UTC" + (f" | {kind}: {stop:.2f}" if stop else ""))
     if cfg.mode == "paper":

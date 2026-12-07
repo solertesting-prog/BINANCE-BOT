@@ -59,14 +59,15 @@ def run_backtest(df: pd.DataFrame, cfg: Config, initial: float = 1000.0,
 
     cash, qty, entry, peak, entry_atr, entry_time = initial, 0.0, 0.0, 0.0, 0.0, None
     trades, equity = [], []
-    in_market, pos_kind = 0, "trend"
+    in_market, pos_kind, bars = 0, "trend", 0
 
     for row in df.itertuples():
         t = row.Index
         if qty > 0:
             in_market += 1
             # niveles calculados con el máximo de velas ANTERIORES (sin mirar el futuro)
-            stop, tp, kind = exit_levels(entry, peak, entry_atr, cfg)
+            stop, tp, kind = exit_levels(entry, peak, entry_atr, cfg, pos_kind)
+            bars += 1
             exit_price, reason = None, None
             if stop and row.low <= stop:
                 exit_price, reason = min(stop, row.open), kind   # si abre por debajo, sale a la apertura
@@ -74,6 +75,8 @@ def run_backtest(df: pd.DataFrame, cfg: Config, initial: float = 1000.0,
                 exit_price, reason = max(tp, row.open), "take profit"
             elif should_exit(pos_kind, row):
                 exit_price, reason = row.close, should_exit(pos_kind, row)
+            elif pos_kind == "range" and getattr(cfg, "range_max_bars", 0) and bars >= cfg.range_max_bars:
+                exit_price, reason = row.close, "tiempo máximo"
 
             if exit_price:
                 exit_price *= 1 - getattr(cfg, "slippage", 0)      # se vende algo más barato
@@ -91,7 +94,7 @@ def run_backtest(df: pd.DataFrame, cfg: Config, initial: float = 1000.0,
         elif entry_kind(row.signal):
             pos_kind = entry_kind(row.signal)
             entry_atr = row.atr
-            spend = position_spend(cash, cash, row.close, initial_stop(row.close, entry_atr, cfg), cfg)
+            spend = position_spend(cash, cash, row.close, initial_stop(row.close, entry_atr, cfg, pos_kind), cfg)
             if spend > 0:
                 fill = row.close * (1 + getattr(cfg, "slippage", 0))   # se compra algo más caro
                 qty = spend * (1 - cfg.fee) / fill
@@ -99,6 +102,7 @@ def run_backtest(df: pd.DataFrame, cfg: Config, initial: float = 1000.0,
                 spent = spend
                 entry = peak = fill
                 entry_time = t
+                bars = 0
         equity.append(cash + qty * row.close)
 
     eq = pd.Series(equity, index=df.index)

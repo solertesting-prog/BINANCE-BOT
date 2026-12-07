@@ -16,7 +16,8 @@ import bot                                                     # noqa: E402
 import exchange                                                # noqa: E402
 from backtest import run_backtest                              # noqa: E402
 from config import CONFIG                                      # noqa: E402
-from strategy import add_signals, cap_by_portfolio_risk, exit_levels, open_risk, position_spend  # noqa: E402
+from strategy import (add_signals, cap_by_portfolio_risk, exit_levels, initial_stop, open_risk,  # noqa: E402
+                      position_spend)
 
 BASE = replace(CONFIG, symbols=("BTC/USDT",), fast=3, slow=6, ma_type="sma", trend_filter=0, adx_min=0,
                stop_mode="pct", stop_loss=0, trailing_stop=0, take_profit=0, fee=0, risk_per_trade=0,
@@ -1351,3 +1352,46 @@ def test_validacion_solo_recomienda_mejoras_claras():
     assert r["recomendadas"] == ["buena"]
     assert validacion.load(Path("no-existe.json")) is None
     assert "Mejora clara" in validacion.texto(r)
+
+
+# ---------- rebotes en mercado lateral: confirmación, stop propio y tiempo máximo ----------
+def _lateral(seed=3, n=1500):
+    rng = np.random.default_rng(seed)
+    c = 100 + 2 * np.sin(np.arange(n) / 7) + rng.normal(0, 0.8, n)
+    c[::37] -= 4                                     # caídas exageradas de vez en cuando
+    df = candles(c)
+    df["high"], df["low"] = df[["open", "close"]].max(axis=1) + 0.2, df[["open", "close"]].min(axis=1) - 0.2
+    return df
+
+
+ADAPT = replace(BASE, strategy_mode="adaptive", trend_filter=50, adx_min=20, fast=20, slow=50, ma_type="ema",
+                stop_mode="atr", atr_period=14, atr_stop_mult=2.5, atr_trail_mult=3.0)
+
+
+def test_rango_confirmacion_compra_tras_la_caida_y_al_girar():
+    df = _lateral()
+    a = add_signals(df, ADAPT)
+    b = add_signals(df, replace(ADAPT, range_confirm=True))
+    dip = (a.regime == "lateral") & (a.close < a.bb_low) & (a.rsi < ADAPT.rsi_buy)
+    idx = np.where(b.signal.to_numpy() == 2)[0]
+    assert len(idx) > 0
+    for i in idx:
+        assert dip.iloc[i - 1] and b.close.iloc[i] > b.close.iloc[i - 1] and b.close.iloc[i] < b.bb_mid.iloc[i]
+
+
+def test_rango_stop_propio_sin_trailing():
+    cfg = replace(ADAPT, range_stop_mult=1.5)
+    assert initial_stop(100, 2, cfg, "range") == pytest.approx(97)
+    assert initial_stop(100, 2, cfg) == pytest.approx(95)                   # tendencia: 2,5 × ATR
+    stop, tp, kind = exit_levels(100, 130, 2, cfg, "range")
+    assert stop == pytest.approx(97) and tp is None and kind == "stop loss"  # el máximo no lo sube
+    assert exit_levels(100, 130, 2, cfg)[0] == pytest.approx(124)            # tendencia: trailing 3 × ATR
+    assert exit_levels(100, 130, 2, ADAPT, "range")[0] == pytest.approx(124)  # 0 = como hasta ahora
+
+
+def test_rango_tiempo_maximo_en_backtest():
+    df = _lateral()
+    sin = run_backtest(df, ADAPT)
+    con = run_backtest(df, replace(ADAPT, range_max_bars=2))
+    assert "tiempo máximo" not in set(sin["trades"].motivo)
+    assert "tiempo máximo" in set(con["trades"].motivo)
