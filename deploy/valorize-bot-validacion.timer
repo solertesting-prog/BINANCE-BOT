@@ -1,0 +1,9 @@
+[Unit]
+Description=Valorize Bot: validación mensual (día 1, 03:30 UTC)
+
+[Timer]
+OnCalendar=*-*-01 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

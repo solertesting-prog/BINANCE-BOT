@@ -1,0 +1,21 @@
+# Validación mensual fuera de muestra (validacion.py). Va con valorize-bot-validacion.timer.
+#
+# Instalación (cambia "usuario" y la ruta por los tuyos):
+#   sudo cp deploy/valorize-bot-validacion.* /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now valorize-bot-validacion.timer
+# Lanzarla a mano:  sudo systemctl start valorize-bot-validacion
+
+[Unit]
+Description=Valorize Bot: validación walk-forward de la cartera
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=usuario
+WorkingDirectory=/home/usuario/valorize-bot
+ExecStart=/home/usuario/valorize-bot/venv/bin/python validacion.py --telegram
+# baja prioridad: no debe quitarle CPU al bot ni a la web
+Nice=15
+CPUQuota=100%
+TimeoutStartSec=2h

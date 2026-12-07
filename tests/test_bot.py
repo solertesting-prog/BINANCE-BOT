@@ -1310,3 +1310,44 @@ def test_resumen_semanal_texto(tmp_path, monkeypatch):
     assert "Capital: 1.100,00 USDT" in txt
     assert "Esta semana: +10,00 %" in txt                 # 1000 hace 7 días -> 1100
     assert "Operaciones cerradas: 1 (1 con beneficio)" in txt
+
+
+# ---------- validación walk-forward de la cartera ----------
+def _ondas(n=900, fase=0.0):
+    t = np.arange(n)
+    return 100 + 25 * np.sin(t / 60 + fase) + t * 0.02
+
+
+def test_validacion_cartera_fuera_de_muestra():
+    import validacion
+    cfg = replace(BASE, symbols=("BTC/USDT", "ETH/USDT"), fast=10, slow=50, risk_per_trade=0.01,
+                  stop_mode="atr", atr_stop_mult=2.5, atr_trail_mult=3.0, atr_period=14)
+    btc = candles(_ondas())
+    data = {"BTC/USDT": (btc, None), "ETH/USDT": (candles(_ondas(fase=1.3) / 10), btc)}
+    r = validacion.run(cfg, days=0, folds=2, data=data, procs=1)
+    ids = [v["id"] for v in r["variantes"]]
+    assert "actual" in ids and "reoptimizada" in ids
+    actual = next(v for v in r["variantes"] if v["id"] == "actual")
+    assert actual["gana_a_actual"] is None and actual["recomendada"] is False
+    assert set(actual["por_moneda"]) == {"BTC/USDT", "ETH/USDT"}
+    assert all(len(x) == 2 for x in r["reoptimizada_elegidos"].values())
+    txt = validacion.texto(r)
+    assert "Validación fuera de muestra" in txt and "Tu estrategia actual" in txt
+
+
+def test_validacion_solo_recomienda_mejoras_claras():
+    import validacion
+    m = lambda ret, dd=-0.02: {"rentabilidad": ret, "buy_and_hold": 0.0, "max_drawdown": dd,
+                               "operaciones": 5, "ret_dd": 0}
+    cands = [("actual", "Actual", {}), ("buena", "Buena", {"fast": 5}), ("suerte", "Suerte", {"fast": 7}),
+             ("arriesgada", "Arriesgada", {"risk_per_trade": 0.05})]
+    res = {
+        "actual": {"A": [m(0.01), m(0.01)], "B": [m(0.01), m(0.01)]},
+        "buena": {"A": [m(0.02), m(0.02)], "B": [m(0.02), m(0.00)]},          # gana 3 de 4
+        "suerte": {"A": [m(0.20), m(0.00)], "B": [m(0.00), m(0.00)]},         # gana 1 de 4 (un golpe de suerte)
+        "arriesgada": {"A": [m(0.05, -0.10)] * 2, "B": [m(0.05, -0.10)] * 2},  # gana siempre, pero cae 5 veces más
+    }
+    r = validacion.summarize(BASE, cands, res, {}, 1095, 2, 1)
+    assert r["recomendadas"] == ["buena"]
+    assert validacion.load(Path("no-existe.json")) is None
+    assert "Mejora clara" in validacion.texto(r)
