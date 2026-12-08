@@ -38,7 +38,7 @@ from pathlib import Path
 from backtest import load_data, run_backtest
 from config import load_config
 from optimize import QUICK_GRID, combos, score
-from strategy import describe, market_reference
+from strategy import describe, market_reference, rs_allowed
 
 OUT = Path("data") / "validacion.json"
 MIN_WIN_SHARE = 0.6        # % de pares moneda×tramo que debe ganar a la actual
@@ -72,6 +72,21 @@ def candidates_rango(cfg) -> list:
     ]
 
 
+def candidates_fuerza(cfg) -> list:
+    """Experimento: rotación por fuerza relativa (y combinada con el semáforo de BTC)."""
+    out = [("actual", "Tu estrategia actual", {})]
+    for top in (3, 5):
+        for per in (42, 90, 180):
+            out.append((f"top{top}_{per}", f"Top {top}, fuerza de {per} velas", {"rs_top": top, "rs_period": per}))
+    out += [
+        ("top3_90_salida", "Top 3/90 + vende al salir", {"rs_top": 3, "rs_period": 90, "rs_exit": True}),
+        ("top5_90_salida", "Top 5/90 + vende al salir", {"rs_top": 5, "rs_period": 90, "rs_exit": True}),
+        ("top3_90_btc", "Top 3/90 + semáforo BTC", {"rs_top": 3, "rs_period": 90, "market_filter": "BTC"}),
+        ("top5_90_btc", "Top 5/90 + semáforo BTC", {"rs_top": 5, "rs_period": 90, "market_filter": "BTC"}),
+    ]
+    return out
+
+
 # ---------- trabajo en paralelo ----------
 _D = {}
 
@@ -79,6 +94,20 @@ _D = {}
 def _init(data):
     global _D
     _D = data
+    _RS.clear()
+
+
+_RS = {}
+
+
+def _rs_for(sym, cfg):
+    """Rotación por fuerza relativa con las monedas de la validación (se calcula una vez por ajuste)."""
+    if not getattr(cfg, "rs_top", 0):
+        return None
+    key = (cfg.rs_top, cfg.rs_period)
+    if key not in _RS:
+        _RS[key] = rs_allowed({s: v[0]["close"] for s, v in _D.items()}, cfg)
+    return _RS[key].get(sym)
 
 
 def _bt(job):
@@ -88,7 +117,7 @@ def _bt(job):
     cfg = replace(base, symbols=(sym,), **changes)
     try:
         r = run_backtest(df, cfg, start=start, end=end,
-                         market_df=mdf if market_reference(sym, cfg) else None)
+                         market_df=mdf if market_reference(sym, cfg) else None, rs=_rs_for(sym, cfg))
     except ValueError:
         return None
     return {k: float(r[k]) for k in ("rentabilidad", "buy_and_hold", "max_drawdown", "operaciones", "ret_dd")}
@@ -261,13 +290,14 @@ def main():
     p.add_argument("--days", type=int, default=1095)
     p.add_argument("--folds", type=int, default=3)
     p.add_argument("--telegram", action="store_true", help="manda el resumen por Telegram")
-    p.add_argument("--experimento", choices=["rango"], help="compara versiones de la estrategia de rebotes "
+    p.add_argument("--experimento", choices=["rango", "fuerza"], help="compara versiones de la estrategia de rebotes "
                    "(no sustituye a la validación mensual guardada)")
     a = p.parse_args()
     if a.experimento:
         cfg = load_config()
-        r = run(cfg, days=a.days, folds=a.folds, cands=candidates_rango(cfg), reoptimize=False)
-        save(r, OUT.with_name("experimento_rango.json"))
+        cands = candidates_rango(cfg) if a.experimento == "rango" else candidates_fuerza(cfg)
+        r = run(cfg, days=a.days, folds=a.folds, cands=cands, reoptimize=False)
+        save(r, OUT.with_name(f"experimento_{a.experimento}.json"))
     else:
         r = run(days=a.days, folds=a.folds)
         save(r)

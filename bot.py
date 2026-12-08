@@ -37,7 +37,8 @@ import exchange as xch
 import licensing
 from config import CONFIG
 from strategy import (add_signals, describe, entry_kind, exit_levels, explain, initial_stop, market_ok,
-                      market_reference, position_spend, should_exit, warmup_candles, open_risk, cap_by_portfolio_risk)
+                      market_reference, position_spend, should_exit, warmup_candles, open_risk, cap_by_portfolio_risk,
+                      rs_allowed)
 
 STATE_FILE = Path("state.json")
 TRADES_FILE = Path("trades_log.csv")
@@ -376,6 +377,7 @@ class Engine:
         self._stop_event = threading.Event()
         self.prices, self.frames, self.signals = {}, {}, {}
         self._market_cache = {}
+        self._rs_cache = (None, {})
         self.regimes, self.explain = {}, {}
         self.last_cycle_ts, self.started_ts = None, None
         self.last_error, self.last_cycle, self.last_equity = None, None, None
@@ -491,10 +493,10 @@ class Engine:
         last_ts = int(df["ts"].iloc[-1])
         if s["last_candle"].get(sym) == last_ts:
             if sym not in self.explain:        # tras un reinicio: explica sin volver a operar
-                self._explain(sym, add_signals(df, cfg, self._market(sym, last_ts)))
+                self._explain(sym, add_signals(df, cfg, self._market(sym, last_ts), self._rs(sym, last_ts)))
             return
         s["last_candle"][sym] = last_ts
-        sig_df = add_signals(df, cfg, self._market(sym, last_ts))
+        sig_df = add_signals(df, cfg, self._market(sym, last_ts), self._rs(sym, last_ts))
         self.frames[sym] = sig_df
         sig = int(sig_df["signal"].iloc[-1])
         self.signals[sym] = sig
@@ -523,6 +525,27 @@ class Engine:
             self.explain[sym] = explain(sig_df, self.cfg, pos, stop)
         except Exception as e:                 # una explicación nunca debe parar el bot
             self.log.warning(f"No se pudo explicar {sym}: {e}")
+
+    def _rs(self, sym, last_ts):
+        """Rotación por fuerza relativa: serie de rs_allowed() para `sym`, o None si está desactivada.
+        Se calcula una vez por vela con los cierres de todas las monedas de la lista."""
+        cfg = self.cfg
+        if not cfg.rs_top or cfg.rs_top >= len(cfg.symbols):
+            return None
+        ts, table = self._rs_cache
+        if ts != last_ts:
+            closes = {}
+            for other in cfg.symbols:
+                try:
+                    closes[other] = xch.fetch_closed_candles(self.ex, other, cfg.timeframe,
+                                                             cfg.rs_period + 5)["close"]
+                except Exception as e:         # una moneda sin datos no entra en el grupo
+                    self.log.warning(f"Sin velas de {other} para la rotación por fuerza: {e}")
+            table = rs_allowed(closes, cfg) if closes else {}
+            self._rs_cache = (last_ts, table)
+            top = [k for k, v in table.items() if len(v) and bool(v.iloc[-1])]
+            self.log.info(f"Rotación: las {cfg.rs_top} monedas con más fuerza ahora son {', '.join(top) or '—'}")
+        return table.get(sym, pd.Series(dtype=bool))
 
     def _market(self, sym, last_ts):
         """Filtro de mercado para `sym` (velas de la moneda de referencia), o None si no aplica."""

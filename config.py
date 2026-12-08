@@ -62,6 +62,11 @@ class Config:
     market_filter_ma: int = 200      #   está bajo su media de 200 velas. En el backtest de 3 años
                                      #   redujo caídas en unas monedas y ganancias en otras: desactivado
 
+    rs_top: int = 0                  # rotación por fuerza relativa: solo compra las N monedas de la lista que
+    rs_period: int = 90              #   más han subido (o menos han caído) en las últimas `rs_period` velas;
+                                     #   es lo mismo que ordenarlas por su fuerza frente a BTC (0 = desactivada)
+    rs_exit: bool = False            #   además vende una compra de tendencia cuando su moneda sale del grupo
+
     # --- Stops ---
     stop_mode: str = "atr"           # "atr" (se adapta a la volatilidad) o "pct" (porcentaje fijo)
     atr_period: int = 14             # velas para medir la volatilidad (ATR)

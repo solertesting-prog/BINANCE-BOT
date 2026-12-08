@@ -17,7 +17,7 @@ import exchange                                                # noqa: E402
 from backtest import run_backtest                              # noqa: E402
 from config import CONFIG                                      # noqa: E402
 from strategy import (add_signals, cap_by_portfolio_risk, exit_levels, initial_stop, open_risk,  # noqa: E402
-                      position_spend)
+                      position_spend, should_exit, explain)
 
 BASE = replace(CONFIG, symbols=("BTC/USDT",), fast=3, slow=6, ma_type="sma", trend_filter=0, adx_min=0,
                stop_mode="pct", stop_loss=0, trailing_stop=0, take_profit=0, fee=0, risk_per_trade=0,
@@ -1395,3 +1395,35 @@ def test_rango_tiempo_maximo_en_backtest():
     con = run_backtest(df, replace(ADAPT, range_max_bars=2))
     assert "tiempo máximo" not in set(sin["trades"].motivo)
     assert "tiempo máximo" in set(con["trades"].motivo)
+
+
+# ---------- rotación por fuerza relativa ----------
+def test_fuerza_relativa_elige_las_que_mas_suben_sin_mirar_el_futuro():
+    from strategy import rs_allowed
+    n = 30
+    idx = pd.date_range("2026-01-01", periods=n, freq="4h", tz="UTC")
+    closes = {"A": pd.Series(np.linspace(100, 200, n), idx),      # la que más sube
+              "B": pd.Series(np.linspace(100, 120, n), idx),
+              "C": pd.Series(np.linspace(100, 80, n), idx)}       # cae
+    cfg = replace(BASE, rs_top=2, rs_period=5)
+    ok = rs_allowed(closes, cfg)
+    assert not ok["A"].iloc[:5].any()                             # sin 5 velas de historia: nadie entra
+    assert ok["A"].iloc[-1] and ok["B"].iloc[-1] and not ok["C"].iloc[-1]
+    # cambiar el futuro no cambia el pasado
+    closes2 = {k: v.copy() for k, v in closes.items()}
+    closes2["C"].iloc[-1] = 1000
+    assert rs_allowed(closes2, cfg)["C"].iloc[-2] == ok["C"].iloc[-2]
+
+
+def test_fuerza_relativa_bloquea_compras_y_puede_forzar_la_salida():
+    df = candles(UP_DOWN)
+    fuera = pd.Series(False, index=df.index)
+    base = add_signals(df, BASE)
+    assert (base.signal == 1).any()
+    sin = add_signals(df, replace(BASE, rs_top=1), rs=fuera)
+    assert not (sin.signal == 1).any()
+    con_salida = add_signals(df, replace(BASE, rs_top=1, rs_exit=True), rs=fuera)
+    row = con_salida.iloc[-1]
+    if int(row.signal) != -1:
+        assert should_exit("trend", row) == "pierde fuerza relativa"
+    assert "monedas con más fuerza" in explain(sin, replace(BASE, rs_top=1))

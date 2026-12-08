@@ -80,7 +80,8 @@ def regime(df: pd.DataFrame, cfg) -> pd.Series:
 
 def warmup_candles(cfg) -> int:
     """Velas de historial necesarias para que los indicadores sean fiables."""
-    need = max(cfg.slow, cfg.trend_filter or 0, 3 * 14 if cfg.adx_min else 0, cfg.atr_period * 3)
+    need = max(cfg.slow, cfg.trend_filter or 0, 3 * 14 if cfg.adx_min else 0, cfg.atr_period * 3,
+               (getattr(cfg, "rs_period", 0) + 2) if getattr(cfg, "rs_top", 0) else 0)
     return min(999, need * 3 if cfg.ma_type == "ema" else need + 10)
 
 
@@ -100,8 +101,20 @@ def market_ok(ref_df: pd.DataFrame, cfg) -> pd.Series:
     return (ref_df["close"] > ma).rename("market_ok")
 
 
-def add_signals(df: pd.DataFrame, cfg, market: pd.Series = None) -> pd.DataFrame:
-    """`market`: resultado de market_ok() de la moneda de referencia (None = sin filtro de mercado)."""
+def rs_allowed(closes: dict, cfg) -> dict:
+    """Rotación: {símbolo: Serie bool} = True en las velas en que la moneda está entre las `rs_top`
+    que más han subido en las últimas `rs_period` velas. Ordenar por rentabilidad equivale a ordenar
+    por fuerza frente a BTC (dividir todas por BTC no cambia el orden)."""
+    df = pd.DataFrame(closes).sort_index().ffill()
+    ret = df / df.shift(cfg.rs_period) - 1
+    rank = ret.rank(axis=1, ascending=False, method="first")
+    ok = (rank <= cfg.rs_top) & ret.notna()
+    return {s: ok[s] for s in df.columns}
+
+
+def add_signals(df: pd.DataFrame, cfg, market: pd.Series = None, rs: pd.Series = None) -> pd.DataFrame:
+    """`market`: resultado de market_ok() de la moneda de referencia (None = sin filtro de mercado).
+    `rs`: serie de rs_allowed() para esta moneda (None = sin rotación por fuerza relativa)."""
     if cfg.fast >= cfg.slow:
         raise ValueError("La media rápida debe ser menor que la lenta")
     df = df.copy()
@@ -127,6 +140,10 @@ def add_signals(df: pd.DataFrame, cfg, market: pd.Series = None) -> pd.DataFrame
     if market is not None:                             # sin dato de la referencia: no entra
         df["market_ok"] = market.reindex(df.index, method="ffill").fillna(False).astype(bool)
         allow &= df["market_ok"]
+    if rs is not None:                                 # rotación: solo las monedas más fuertes
+        df["rs_ok"] = rs.reindex(df.index, method="ffill").fillna(False).astype(bool)
+        allow &= df["rs_ok"]
+        df["rs_out"] = ~df["rs_ok"] if getattr(cfg, "rs_exit", False) else False
 
     df["cross_up"] = cross_up
     df["regime"] = regime(df, cfg)
@@ -147,6 +164,8 @@ def add_signals(df: pd.DataFrame, cfg, market: pd.Series = None) -> pd.DataFrame
                    & (df["close"] < mid))
         if market is not None:
             dip &= df["market_ok"]
+        if rs is not None:
+            dip &= df["rs_ok"]
         df.loc[dip & (df["signal"] == 0), "signal"] = 2
         df["range_exit"] = df["close"] >= mid
     return df
@@ -162,7 +181,9 @@ def should_exit(kind: str, row) -> str:
     `row`: última vela con señales (fila de add_signals)."""
     if kind == "range":
         return "vuelta a la media" if bool(getattr(row, "range_exit", False)) else ""
-    return "cruce bajista" if int(row.signal) == -1 else ""
+    if int(row.signal) == -1:
+        return "cruce bajista"
+    return "pierde fuerza relativa" if bool(getattr(row, "rs_out", False)) else ""
 
 
 # ---------- explicación en lenguaje llano ----------
@@ -197,6 +218,9 @@ def explain(df: pd.DataFrame, cfg, position: dict = None, stop: float = None) ->
     if "market_ok" in df and not bool(r["market_ok"]):
         blocks.append(f"{cfg.market_filter.upper()} está en tendencia bajista (filtro de mercado)")
         needs.append(f"{cfg.market_filter.upper()} vuelve a tendencia alcista")
+    if "rs_ok" in df and not bool(r["rs_ok"]):
+        blocks.append(f"no está entre las {cfg.rs_top} monedas con más fuerza de la lista")
+        needs.append(f"entra entre las {cfg.rs_top} monedas con más fuerza")
     if bool(r.get("cross_up", False)) and blocks:
         return "Hubo cruce alcista, pero no compro porque " + " y ".join(blocks) + "."
     extra = ""
@@ -305,6 +329,8 @@ def describe(cfg) -> str:
         parts.append(f"ADX≥{cfg.adx_min:g}")
     if cfg.market_filter and cfg.market_filter_ma:
         parts.append(f"filtro {cfg.market_filter.upper()}>{cfg.market_filter_ma}")
+    if getattr(cfg, "rs_top", 0):
+        parts.append(f"top {cfg.rs_top} fuerza/{cfg.rs_period}" + (" con salida" if cfg.rs_exit else ""))
     if cfg.stop_mode == "atr":
         parts.append(f"stop {cfg.atr_stop_mult:g}×ATR" if cfg.atr_stop_mult else "sin stop")
         if cfg.atr_trail_mult:

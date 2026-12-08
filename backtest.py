@@ -47,12 +47,12 @@ def load_data(symbol: str, timeframe: str, days: int, csv: str | None = None) ->
 
 # ---------- simulación ----------
 def run_backtest(df: pd.DataFrame, cfg: Config, initial: float = 1000.0,
-                 start=None, end=None, market_df: pd.DataFrame = None) -> dict:
+                 start=None, end=None, market_df: pd.DataFrame = None, rs: pd.Series = None) -> dict:
     """Simula la estrategia. `start`/`end` (fechas) recortan el periodo operado,
     pero los indicadores se calculan con todo el historial (sin "calentamiento" perdido).
     `market_df`: velas de la moneda de referencia del filtro de mercado (p. ej. BTC)."""
     market = market_ok(market_df, cfg) if market_df is not None else None
-    df = add_signals(df, cfg, market)
+    df = add_signals(df, cfg, market, rs)
     df = df.loc[start:end]
     if len(df) < 2:
         raise ValueError("No hay suficientes velas en el periodo")
