@@ -66,6 +66,9 @@ class Config:
     rs_period: int = 90              #   más han subido (o menos han caído) en las últimas `rs_period` velas;
                                      #   es lo mismo que ordenarlas por su fuerza frente a BTC (0 = desactivada)
     rs_exit: bool = False            #   además vende una compra de tendencia cuando su moneda sale del grupo
+                                     # Validación fuera de muestra (dic-2026, 3 años, 10 monedas, 4h): EMPEORA en
+                                     #   todas las combinaciones (la mejor, top 5/90 velas: +1,1 % frente a +2,4 %
+                                     #   de la actual). Las compras que descarta también ganaban: desactivada.
 
     # --- Stops ---
     stop_mode: str = "atr"           # "atr" (se adapta a la volatilidad) o "pct" (porcentaje fijo)
